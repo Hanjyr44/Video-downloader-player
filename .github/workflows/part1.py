@@ -683,4 +683,144 @@ class VaultStorageManager(private val context: Context) {
     }
 
     fun buildVaultFile(fileName: String): File {
-        val safeName = fileName.replace(Regex("[^a
+        val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80)
+        return File(vaultDir, "${System.currentTimeMillis()}_$safeName")
+    }
+
+    fun buildThumbnailFile(baseId: String): File {
+        return File(thumbsDir, "thumb_$baseId.jpg")
+    }
+
+    fun cleanupTempFiles(tempBasePath: String) {
+        val parent = File(tempBasePath).parentFile ?: return
+        val prefix = File(tempBasePath).name
+        parent.listFiles()?.forEach { file ->
+            if (file.name.startsWith(prefix)) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
+    fun deleteInternalMedia(localPath: String, thumbnailPath: String?) {
+        runCatching { File(localPath).takeIf { it.exists() }?.delete() }
+        if (!thumbnailPath.isNullOrBlank()) {
+            runCatching { File(thumbnailPath).takeIf { it.exists() }?.delete() }
+        }
+    }
+
+    fun getShareableUri(localPath: String): Uri? {
+        val file = File(localPath)
+        if (!file.exists()) return null
+        return FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+    }
+
+    suspend fun exportToGallery(item: VaultItemEntity): Result<Uri> = withContext(Dispatchers.IO) {
+        runCatching {
+            val sourceFile = File(item.localPath)
+            require(sourceFile.exists()) { "Vault file no longer exists on device." }
+
+            val extension = sourceFile.extension.ifBlank {
+                when (item.mediaType) {
+                    MediaType.VIDEO -> "mp4"
+                    MediaType.AUDIO -> "mp3"
+                    MediaType.PHOTO -> "jpg"
+                }
+            }
+            val cleanTitle = item.title
+                .replace(Regex("[^a-zA-Z0-9 _-]"), "")
+                .trim()
+                .ifBlank { "PixelVault_${item.id}" }
+                .take(64)
+            val displayName = "${cleanTitle}_${item.id}.$extension"
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                exportViaScopedMediaStore(sourceFile, displayName, item.mediaType, item.mimeType)
+            } else {
+                exportLegacyPreQ(sourceFile, displayName, item.mediaType, item.mimeType)
+            }
+        }
+    }
+
+    private fun exportViaScopedMediaStore(
+        sourceFile: File,
+        displayName: String,
+        mediaType: MediaType,
+        mimeType: String
+    ): Uri {
+        val (collection, relativePath) = when (mediaType) {
+            MediaType.VIDEO -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to
+                "${Environment.DIRECTORY_MOVIES}/PixelVault"
+            MediaType.PHOTO -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to
+                "${Environment.DIRECTORY_PICTURES}/PixelVault"
+            MediaType.AUDIO -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to
+                "${Environment.DIRECTORY_MUSIC}/PixelVault"
+        }
+
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+
+        val resolver = context.contentResolver
+        val targetUri = resolver.insert(collection, values)
+            ?: throw IllegalStateException("MediaStore failed to allocate output URI.")
+
+        try {
+            resolver.openOutputStream(targetUri)?.use { outStream ->
+                FileInputStream(sourceFile).use { inStream ->
+                    inStream.copyTo(outStream, bufferSize = 64 * 1024)
+                }
+            } ?: throw IllegalStateException("Unable to open MediaStore output stream.")
+
+            val publishValues = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            resolver.update(targetUri, publishValues, null, null)
+            return targetUri
+        } catch (e: Exception) {
+            resolver.delete(targetUri, null, null)
+            throw e
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun exportLegacyPreQ(
+        sourceFile: File,
+        displayName: String,
+        mediaType: MediaType,
+        mimeType: String
+    ): Uri {
+        val baseDir = when (mediaType) {
+            MediaType.VIDEO -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES)
+            MediaType.PHOTO -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+            MediaType.AUDIO -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
+        }
+        val targetDir = File(baseDir, "PixelVault").apply { if (!exists()) mkdirs() }
+        val outFile = File(targetDir, displayName)
+        FileInputStream(sourceFile).use { input ->
+            FileOutputStream(outFile).use { output ->
+                input.copyTo(output, bufferSize = 64 * 1024)
+            }
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DATA, outFile.absolutePath)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+        }
+        val collection = when (mediaType) {
+            MediaType.VIDEO -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            MediaType.PHOTO -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            MediaType.AUDIO -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        }
+        return context.contentResolver.insert(collection, values) ?: Uri.fromFile(outFile)
+    }
+}
+''')
+
+print("part1 complete")
