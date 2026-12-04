@@ -18,10 +18,17 @@ jobs:
 
       - name: Generate Android project files
         run: |
-          python3 part1.py
-          python3 part2.py
-          python3 part3.py
-          python3 part4.py
+          set -e
+          find . -maxdepth 3 -not -path '*/.git/*'
+          for name in part1 part2 part3 part4; do
+            SCRIPT=$(find . -maxdepth 3 -type f -iname "${name}*" | head -n 1)
+            if [ -z "$SCRIPT" ]; then
+              echo "ERROR: Could not find ${name}.py in repo!"
+              exit 1
+            fi
+            echo "Running $SCRIPT..."
+            python3 "$SCRIPT"
+          done
 
       - name: Bundle Retro Pixel Font
         run: |
